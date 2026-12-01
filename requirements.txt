@@ -10,5 +10,5 @@ Flask-Mail>=0.10
 # Encrypts the email address in the session cookie (app/session_address.py).
 cryptography>=50.0.2
 Flask-Babel>=4.0
-email-validator>=2.3.0
-dnspython>=2.9.0
+email-validator>=2.4.0
+dnspython>=2.9.2
