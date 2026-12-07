@@ -649,3 +649,48 @@ todayPromptWeight.addEventListener('keydown', (e) => {
 todayPrompt.addEventListener('cancel', rememberTodayPromptSkipped);
 
 if (todayEntryMissing && !wasTodayPromptSkipped()) showTodayPrompt();
+
+// A new day while the dashboard stays open (a tab or the installed app left open overnight):
+// reload, so the server renders the new day's row, the chart and the "today" prompt above. Done
+// when the page becomes visible again (a sleeping phone or laptop runs no timers) and by a timer
+// just after local midnight for a screen that stays on. Compared with the visitor's own date at
+// page load, never with the server's date: a visitor in another time zone would reload forever.
+// The page is not reloaded while someone is typing or deciding (a field, the note editor, a
+// dialog or the Undo notice); it tries again every minute until they are done.
+const NEW_DAY_RETRY_MS = 60 * 1000;
+const loadedOnDate = localIso(new Date());
+
+function busyOnThePage() {
+  // Yesterday's "today" prompt, still empty, is no reason to wait: a weight typed into it the
+  // next morning would be saved under yesterday's date.
+  if (todayPrompt.open && !todayPromptWeight.value.trim()) return false;
+  const field = document.activeElement;
+  return (field && field.matches('input, textarea, select'))
+    || document.querySelector('dialog[open], .note-popover:not([hidden]), #undo-toast:not([hidden])') !== null;
+}
+
+function reloadOnANewDay() {
+  if (localIso(new Date()) === loadedOnDate) return false;
+  if (!busyOnThePage()) location.reload();
+  return true;
+}
+
+function checkAfterMidnight() {
+  if (reloadOnANewDay()) {
+    setTimeout(checkAfterMidnight, NEW_DAY_RETRY_MS);
+    return;
+  }
+  // A few seconds past midnight; also comes back here if the timer fired early (a clock change).
+  const now = new Date();
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+  setTimeout(checkAfterMidnight, nextMidnight - now);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') reloadOnANewDay();
+});
+// A page brought back from the browser's back/forward cache keeps its old day too.
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) reloadOnANewDay();
+});
+checkAfterMidnight();

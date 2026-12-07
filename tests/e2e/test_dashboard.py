@@ -14,11 +14,13 @@
 """The dashboard in a real browser: the page script's flows that pytest alone cannot run.
 
 Saving a day, the "is this right?" question for an unusual weight, Undo after clearing, the
-note editor, the "today" prompt, the range buttons, dark mode and the session-expired dialog.
+note editor, the "today" prompt, the range buttons, dark mode, the session-expired dialog, the
+crosshair and the reload on a new day.
 Run with `pytest -m e2e` (see requirements-e2e.txt).
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -566,3 +568,87 @@ def test_a_finger_on_the_chart_draws_no_crosshair(dashboard, page):
     _next_frame(page)
     assert page.evaluate("chart.tooltip.getActiveElements().length") > 0  # the tap did reach the chart
     assert page.evaluate("crosshairAt") is None
+
+
+# The reload on a new day, with Playwright's fake clock in a fixed time zone. The server's own
+# date stays the real one, so these tests check the reload itself; that a fresh page asks for
+# today's weight is the "today" prompt tests' job.
+NEW_DAY_ZONE = "Europe/Amsterdam"
+
+
+def _at(days_from_today, hour, minute=0):
+    """A moment in NEW_DAY_ZONE, counted from today's date there."""
+    day = datetime.now(ZoneInfo(NEW_DAY_ZONE)).date() + timedelta(days=days_from_today)
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo(NEW_DAY_ZONE))
+
+
+def _mark_page(page):
+    # Gone after a reload.
+    page.evaluate("window.loadedBefore = true")
+
+
+def _reloaded(page):
+    return page.evaluate("window.loadedBefore") is None
+
+
+@pytest.mark.browser_context_args(timezone_id=NEW_DAY_ZONE)
+def test_the_dashboard_reloads_itself_just_after_midnight(dashboard, page):
+    page.clock.install(time=_at(0, 23, 59))
+    dashboard()
+    _mark_page(page)
+    page.clock.run_for(30_000)  # 23:59:30: still the same day
+    assert not _reloaded(page)
+    with page.expect_event("load"):
+        page.clock.run_for(40_000)  # 00:00:10
+    assert _reloaded(page)
+
+
+@pytest.mark.browser_context_args(timezone_id=NEW_DAY_ZONE)
+def test_no_reload_while_typing_but_a_minute_after(dashboard, page):
+    page.clock.install(time=_at(0, 23, 59))
+    dashboard()
+    _mark_page(page)
+    row(page, 1).locator(".day-weight").focus()
+    page.clock.run_for(70_000)  # past midnight, but a weight field has the focus
+    assert not _reloaded(page)
+    page.evaluate("document.activeElement.blur()")
+    with page.expect_event("load"):
+        page.clock.run_for(61_000)
+    assert _reloaded(page)
+
+
+@pytest.mark.browser_context_args(timezone_id=NEW_DAY_ZONE)
+def test_an_untouched_today_prompt_does_not_hold_up_the_reload(dashboard, page):
+    page.clock.install(time=_at(0, 23, 59))
+    dashboard(weights=HISTORY)  # no weight today: the prompt opens, its field has the focus
+    expect(page.locator("#today-prompt")).to_be_visible()
+    _mark_page(page)
+    with page.expect_event("load"):
+        page.clock.run_for(70_000)
+    assert _reloaded(page)
+
+
+@pytest.mark.browser_context_args(timezone_id=NEW_DAY_ZONE)
+def test_a_today_prompt_with_a_weight_typed_waits(dashboard, page):
+    page.clock.install(time=_at(0, 23, 59))
+    dashboard(weights=HISTORY)
+    page.locator("#today-prompt-weight").fill("80,1")
+    _mark_page(page)
+    page.clock.run_for(70_000)
+    assert not _reloaded(page)
+
+
+@pytest.mark.browser_context_args(timezone_id=NEW_DAY_ZONE)
+def test_coming_back_to_the_page_on_a_new_day_reloads_it(dashboard, page):
+    page.clock.install(time=_at(0, 12))
+    dashboard()
+    _mark_page(page)
+    # Coming back later the same day changes nothing.
+    page.clock.set_system_time(_at(0, 18))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    assert not _reloaded(page)
+    # A phone asleep overnight ran no timers; the next morning the page becomes visible again.
+    page.clock.set_system_time(_at(1, 8))
+    with page.expect_event("load"):
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    assert _reloaded(page)
